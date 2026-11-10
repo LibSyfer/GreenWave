@@ -1,14 +1,26 @@
 import { useEffect, useMemo, useState } from 'react'
-import { solveMonteCarlo, fetchMonteCarloExperiment, type MonteCarloSnapshot, type MonteCarloResponse, fetchSamples, fetchTrajectory, solve, solveDpTrace, solveGaTrace, type TrajectoryPoint, type GaTraceResponse, type DpTraceResponse, type Sample, type SolveResponse, type SolverId } from './api'
+import {
+  solveMonteCarlo, fetchMonteCarloExperiment, type MonteCarloSnapshot, type MonteCarloResponse,
+  fetchSamples,
+  solve,
+  solveDpTrace,
+  solveGaTrace,
+  type DpTraceResponse,
+  type GaRunOptions,
+  type GaTraceResponse,
+  type Sample,
+  type SolveResponse,
+  type SolverId,
+} from './api'
 import { DpView } from './DpView'
 import { GaView } from './GaView'
 import { MonteCarloView } from './MonteCarloView'
 import { MonteCarloRouteTable } from './MonteCarloRouteTable'
-import { ProblemForm } from './ProblemForm'
+import { Field, ProblemForm } from './ProblemForm'
 import { fromProblem, toProblem, type ProblemFormState } from './formModel'
 import { RouteTable } from './RouteTable'
 import { TimeDistanceChart } from './TimeDistanceChart'
-import { fmt } from './units'
+import { fmt, plural } from './units'
 
 const SOLVERS: { id: SolverId; title: string }[] = [
   { id: 'dp', title: 'Динамическое программирование' },
@@ -16,6 +28,12 @@ const SOLVERS: { id: SolverId; title: string }[] = [
   { id: 'bruteforce', title: 'Полный перебор' },
   { id: 'montecarlo', title: 'Монте-Карло' },
 ]
+
+type Result =
+  | { kind: 'plain'; data: SolveResponse }
+  | { kind: 'dp'; data: DpTraceResponse }
+  | { kind: 'ga'; data: GaTraceResponse }
+  | { kind: 'montecarlo'; data: MonteCarloResponse }
 
 const SPEED_STEPS = [1, 2, 4, 5, 10]
 const TIME_STEPS = [0.1, 0.5, 1]
@@ -29,15 +47,14 @@ export default function App() {
   const [timeStep, setTimeStep] = useState(0.1)
   const [experiments, setExperiments] = useState(1000)
   const [phaseShift, setPhaseShift] = useState(3)
-  // ДП и ГА возвращают историю поиска вместе с маршрутом.
-  const [result, setResult] = useState<SolveResponse | DpTraceResponse | GaTraceResponse | MonteCarloResponse | null>(null)
+  const [mcNumber, setMcNumber] = useState<number | null>(null)
+  const [mcSnapshot, setMcSnapshot] = useState<MonteCarloSnapshot | null>(null)
+  const [gaOptions, setGaOptions] = useState<GaRunOptions>({ populationSize: 60, generations: 100, seed: 1 })
+  // для ДП и ГА — ответ с трассой, для перебора — только маршрут
+  const [result, setResult] = useState<Result | null>(null)
   const [runId, setRunId] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [mcNumber, setMcNumber] = useState<number | null>(null)
-  const [mcSnapshot, setMcSnapshot] = useState<MonteCarloSnapshot | null>(null)
-  const [gaSelectedId, setGaSelectedId] = useState<number | null>(null)
-  const [gaChart, setGaChart] = useState<{ individualId: number; trajectory: TrajectoryPoint[] | null; error?: string } | null>(null)
 
   const selectSample = (sample: Sample) => {
     setSampleId(sample.id)
@@ -70,8 +87,8 @@ export default function App() {
 
   const problem = useMemo(() => (form ? toProblem(form) : null), [form])
   const chartReady = problem !== null && problem.road.segments.length > 0 && problem.road.segments.every(s => s.length > 0)
-  const gaTrace = result && 'gaTrace' in result ? result.gaTrace : null
-  const mc = result && 'monteCarlo' in result ? result.monteCarlo : null
+
+  const mc = result?.kind === 'montecarlo' ? result.data.monteCarlo : null
   const mcCurrent = mcSnapshot?.comparison === mc && mcSnapshot?.number === mcNumber ? mcSnapshot : null
   const mcProblem = mcNumber === null ? problem : mcCurrent?.results.dp?.problem ?? mcCurrent?.results.ga?.problem ?? problem
   const dpTrajectory = mcNumber !== null ? mcCurrent?.results.dp?.trajectory ?? null : mc?.comparisons.find(x => x.solver === 'dp')?.trajectory ?? null
@@ -91,46 +108,22 @@ export default function App() {
     })
     return () => controller.abort()
   }, [mc, problem, mcNumber])
-  const gaSelection = useMemo(() => {
-    if (!gaTrace) return null
-    const id = gaSelectedId ?? gaTrace.generations[0].bestId
-    for (const generation of gaTrace.generations) {
-      const individual = generation.population.find(x => x.id === id)
-      if (individual) return { generation: generation.index, individual }
-    }
-    return null
-  }, [gaTrace, gaSelectedId])
-
-  useEffect(() => {
-    if (!problem || !gaTrace || !gaSelection) return
-    const controller = new AbortController()
-    const individual = gaSelection.individual
-    setGaChart(null)
-    if (individual.shortage > 0) {
-      setGaChart({ individualId: individual.id, trajectory: null })
-      return () => controller.abort()
-    }
-    fetchTrajectory(problem, individual.genes.map(gene => gaTrace.speedGrid[gene]), controller.signal)
-      .then(data => {
-        if (!controller.signal.aborted) setGaChart({ individualId: individual.id, trajectory: data.trajectory })
-      })
-      .catch(e => {
-        if (!controller.signal.aborted) setGaChart({ individualId: individual.id, trajectory: null, error: e instanceof Error ? e.message : String(e) })
-      })
-    return () => controller.abort()
-  }, [problem, gaTrace, gaSelection])
 
   const run = async (selectedSolver: SolverId = solver) => {
     if (!problem) return
     setLoading(true)
     setMcNumber(null)
     setMcSnapshot(null)
-    setGaSelectedId(null)
-    setGaChart(null)
     setError(null)
     try {
       setResult(
-        selectedSolver === 'montecarlo' ? await solveMonteCarlo(problem, speedStepKmh, experiments, phaseShift) : selectedSolver === 'dp' ? await solveDpTrace(problem, speedStepKmh, timeStep) : selectedSolver === 'ga' ? await solveGaTrace(problem, speedStepKmh) : await solve(problem, selectedSolver, speedStepKmh),
+        selectedSolver === 'montecarlo'
+          ? { kind: 'montecarlo', data: await solveMonteCarlo(problem, speedStepKmh, experiments, phaseShift, timeStep, gaOptions) }
+          : selectedSolver === 'dp'
+          ? { kind: 'dp', data: await solveDpTrace(problem, speedStepKmh, timeStep) }
+          : selectedSolver === 'ga'
+            ? { kind: 'ga', data: await solveGaTrace(problem, speedStepKmh, gaOptions) }
+            : { kind: 'plain', data: await solve(problem, selectedSolver, speedStepKmh) },
       )
       setRunId(id => id + 1)
     } catch (e) {
@@ -196,13 +189,20 @@ export default function App() {
               </label>
               <p className="muted note">Автоматическое сравнение маршрутов ДП и ГА при одинаковых сдвигах фаз.</p>
             </>}
-            {solver === 'dp' && (
+            {(solver === 'dp' || solver === 'montecarlo') && (
               <label className="field">
                 <span title="Состояния с одной скоростью, время которых попало в одну ячейку, сливаются">Ячейка времени</span>
                 <select value={timeStep} onChange={e => setTimeStep(Number(e.target.value))}>
                   {TIME_STEPS.map(step => <option key={step} value={step}>{fmt(step, 1)} с</option>)}
                 </select>
               </label>
+            )}
+            {(solver === 'ga' || solver === 'montecarlo') && (
+              <>
+                <Field label="Особей в поколении" value={gaOptions.populationSize} onChange={v => setGaOptions({ ...gaOptions, populationSize: v })} />
+                <Field label="Поколений" value={gaOptions.generations} onChange={v => setGaOptions({ ...gaOptions, generations: v })} />
+                <Field label="Зерно генератора" value={gaOptions.seed} onChange={v => setGaOptions({ ...gaOptions, seed: v })} />
+              </>
             )}
             {solver === 'bruteforce' && form && (
               <p className="muted note">
@@ -223,32 +223,27 @@ export default function App() {
 
           {result && (
             <div className="summary">
-              {result.route ? (
+              {result.data.route ? (
                 <>
-                  <Metric label="Энергия" value={`${fmt(result.route.energy / 1000, 2)} кДж`} />
-                  <Metric label="Время" value={`${fmt(result.route.time)} с`} />
-                  <Metric label="Остановок" value={String(result.route.stops)} />
+                  <Metric label="Энергия" value={`${fmt(result.data.route.energy / 1000, 2)} кДж`} />
+                  <Metric label="Время" value={`${fmt(result.data.route.time)} с`} />
+                  <Metric label="Остановок" value={String(result.data.route.stops)} />
                 </>
               ) : (
                 <Metric label="Результат" value="решения нет" />
               )}
-              <Metric label="Расчёт" value={`${fmt(result.elapsedMs, 1)} мс`} muted />
+              <Metric label="Расчёт" value={`${fmt(result.data.elapsedMs, 1)} мс`} muted />
             </div>
           )}
 
-          {chartReady && result && 'trace' in result ? (
-            <DpView key={runId} problem={problem} response={result} />
+          {chartReady && result?.kind === 'dp' ? (
+            <DpView key={runId} problem={problem} response={result.data} />
+          ) : chartReady && result?.kind === 'ga' ? (
+            <GaView key={runId} problem={problem} response={result.data} />
           ) : (
             <div className="panel">
               {chartReady ? (
                 <>
-                  {gaSelection && <p className="muted note">
-                    На графике: поколение {gaSelection.generation}, особь #{gaSelection.individual.id}.
-                    {' '}Итоги сверху и таблица маршрута — лучший результат за весь запуск.
-                    {gaSelection.individual.shortage > 0 ? ' Траектория не строится: не хватает длины для разгона или торможения.'
-                      : gaSelection.individual.overrun > 0 ? ' Превышено допустимое время движения.' : ''}
-                    {gaChart?.individualId === gaSelection.individual.id ? gaChart.error && ` Ошибка: ${gaChart.error}` : ' Загрузка траектории…'}
-                  </p>}
                   {mc && <p className="muted note">
                     {mcNumber === null ? 'Исходные маршруты при номинальных фазах.' : `Эксперимент №${mcNumber}: сдвинутые фазы и проезд ДП/ГА.`} ДП — сплошная линия, ГА — пунктир.
                     {sameTrajectories && ' Маршруты ДП и ГА совпадают: линии наложены друг на друга.'}
@@ -258,9 +253,7 @@ export default function App() {
                     </>}
                     {mcCurrent?.error && ` Ошибка: ${mcCurrent.error}`}
                   </p>}
-                  <TimeDistanceChart problem={mc ? mcProblem! : problem} trajectory={mc ? dpTrajectory : gaSelection
-                    ? gaChart?.individualId === gaSelection.individual.id ? gaChart.trajectory : null
-                    : result?.trajectory ?? null}
+                  <TimeDistanceChart problem={mc ? mcProblem! : problem} trajectory={mc ? dpTrajectory : result?.data.trajectory ?? null}
                     secondaryTrajectory={mc ? mcGaTrajectory : undefined} trajectoryLabel={mc ? 'ДП' : undefined} />
                 </>
               ) : (
@@ -269,15 +262,13 @@ export default function App() {
             </div>
           )}
 
-          {result && 'gaTrace' in result && <GaView key={runId} response={result} onSelect={setGaSelectedId} />}
-
-          {result && 'monteCarlo' in result && <MonteCarloView comparison={result.monteCarlo} />}
+          {mc && <MonteCarloView comparison={mc} />}
 
           {mc && problem && <MonteCarloRouteTable key={runId} problem={problem} comparison={mc} snapshot={mcSnapshot} onExperiment={setMcNumber} />}
 
-          {!mc && result?.route && problem && (
+          {!mc && result?.data.route && problem && (
             <div className="panel">
-              <RouteTable problem={problem} route={result.route} />
+              <RouteTable problem={problem} route={result.data.route} />
             </div>
           )}
         </section>
@@ -293,13 +284,6 @@ function gridSize(form: ProblemFormState, stepKmh: number) {
   let count = 0
   while (min + count * stepKmh < max - 1e-9) count++
   return count + 1
-}
-
-function plural(n: number, one: string, few: string, many: string) {
-  const mod10 = n % 10
-  const mod100 = n % 100
-  const word = mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many
-  return `${n} ${word}`
 }
 
 function Metric({ label, value, muted }: { label: string; value: string; muted?: boolean }) {

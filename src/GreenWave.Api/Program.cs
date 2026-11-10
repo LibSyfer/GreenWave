@@ -72,34 +72,20 @@ app.MapPost("/api/solve/ga/trace", (GaTraceRequest request) =>
 {
     try
     {
+        if ((long)request.PopulationSize * (request.Generations + 1) > GaTraceDto.MaxIndividuals)
+            throw new ArgumentException(
+                $"Трасса ГА слишком большая: {request.PopulationSize} × {request.Generations + 1} особей (допустимо {GaTraceDto.MaxIndividuals:N0}).");
+
         var model = new MotionModel(request.Problem);
-        var solver = new GeneticSolver(new GaOptions(request.SpeedStepKmh / 3.6));
+        var options = new GaOptions(request.SpeedStepKmh / 3.6, request.PopulationSize, request.Generations, Seed: request.Seed);
+        var solver = new GeneticSolver(options);
+
         var sw = Stopwatch.StartNew();
         var (route, trace) = solver.SolveTraced(model);
         sw.Stop();
+
         var trajectory = route is null ? null : Trajectory.Build(request.Problem, route.Segments);
-        // Для разбора наследования нужны гены и происхождение, без повторения сегментов каждой особи.
-        return Results.Ok(new
-        {
-            route, trajectory, elapsedMs = sw.Elapsed.TotalMilliseconds,
-            gaTrace = new
-            {
-                trace.SpeedGrid, trace.BestId,
-                Generations = trace.Generations.Select(g => new
-                {
-                    g.Index, g.BestId,
-                    Population = g.Population.Select(x => new
-                    {
-                        x.Id, x.Genes, x.Energy, x.Time, x.Shortage, x.Overrun, x.Feasible,
-                        Origin = new
-                        {
-                            Kind = x.Origin.Kind.ToString(), x.Origin.Parent1Id, x.Origin.Parent2Id,
-                            x.Origin.Selection1, x.Origin.Selection2, x.Origin.CrossoverPoint, x.Origin.Mutations,
-                        },
-                    }),
-                }),
-            },
-        });
+        return Results.Ok(new GaTraceResponse(route, trajectory, sw.Elapsed.TotalMilliseconds, GaTraceDto.From(trace, options)));
     }
     catch (ArgumentException e)
     {
@@ -146,6 +132,8 @@ app.MapPost("/api/solve/monte-carlo", (MonteCarloRequest request, CancellationTo
             throw new ArgumentException("Количество экспериментов должно быть от 1 до 100000.");
         if (!double.IsFinite(request.PhaseShift) || request.PhaseShift < 0 || request.PhaseShift > 60)
             throw new ArgumentException("Сдвиг фаз должен быть от 0 до 60 секунд.");
+        if ((long)request.PopulationSize * ((long)request.Generations + 1) > GaTraceDto.MaxIndividuals)
+            throw new ArgumentException($"Для ГА допустимо не больше {GaTraceDto.MaxIndividuals:N0} особей за все поколения.");
         double step = request.SpeedStepKmh / 3.6;
         if (!double.IsFinite(step) || step <= 0 ||
             (request.Problem.Limits.MaxSpeed - request.Problem.Limits.MinSpeed) / step > 100 ||
@@ -155,8 +143,8 @@ app.MapPost("/api/solve/monte-carlo", (MonteCarloRequest request, CancellationTo
         var options = new MonteCarloOptions(request.Experiments, request.PhaseShift);
         var routes = new (string Id, string Title, RouteResult? Route)[]
         {
-            ("dp", "Динамическое программирование", new DynamicProgrammingSolver(new DpOptions(step)).Solve(model)),
-            ("ga", "Генетический алгоритм", new GeneticSolver(new GaOptions(step)).Solve(model)),
+            ("dp", "Динамическое программирование", new DynamicProgrammingSolver(new DpOptions(step, request.TimeStep)).Solve(model)),
+            ("ga", "Генетический алгоритм", new GeneticSolver(new GaOptions(step, request.PopulationSize, request.Generations, Seed: request.Seed)).Solve(model)),
         };
         var comparisons = routes.Select(x =>
         {
@@ -233,10 +221,13 @@ record DpTraceRequest(GreenWaveProblem Problem, double SpeedStepKmh, double Time
 
 record DpTraceResponse(RouteResult? Route, IReadOnlyList<TrajectoryPoint>? Trajectory, double ElapsedMs, DpTraceDto Trace);
 
-record GaTraceRequest(GreenWaveProblem Problem, double SpeedStepKmh);
+record GaTraceRequest(GreenWaveProblem Problem, double SpeedStepKmh, int PopulationSize = 60, int Generations = 100, int Seed = 1);
+
+record GaTraceResponse(RouteResult? Route, IReadOnlyList<TrajectoryPoint>? Trajectory, double ElapsedMs, GaTraceDto Trace);
 
 record TrajectoryRequest(GreenWaveProblem Problem, double[] Speeds);
 
-record MonteCarloRequest(GreenWaveProblem Problem, double SpeedStepKmh, int Experiments = 1000, double PhaseShift = 3);
+record MonteCarloRequest(GreenWaveProblem Problem, double SpeedStepKmh, int Experiments = 1000, double PhaseShift = 3,
+    double TimeStep = 0.1, int PopulationSize = 60, int Generations = 100, int Seed = 1);
 
 record MonteCarloExperimentRequest(GreenWaveProblem Problem, double[] Speeds, int Experiments, double PhaseShift, int Seed, int Experiment);
