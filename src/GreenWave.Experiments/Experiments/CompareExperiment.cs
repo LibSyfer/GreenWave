@@ -32,6 +32,9 @@ public sealed class CompareExperiment(bool quick)
 
         Console.WriteLine($"[{Name}] задача 8.1, Tmax = {problem.Limits.MaxTime} с, δ = {problem.SafetyMargin}, Δv = {SpeedStepKmh} км/ч, Δt = {TimeStep} с");
 
+        // Общий прогрев процесса, как в sensitivity: без него первый замер (ДП) заметно медленнее тех же настроек там.
+        Timing.Median(() => new DynamicProgrammingSolver(new DpOptions(step, TimeStep)).Solve(model), _repeats);
+
         var (dp, dpMs) = Timing.Median(() => new DynamicProgrammingSolver(new DpOptions(step, TimeStep)).Solve(model), _repeats);
         var (bruteForce, bruteForceMs) = Timing.Median(() => new BruteForceSolver(step).Solve(model), _repeats);
         var (baseline, baselineMs) = Timing.Median(() => RiskSimulation.Baseline(problem), _repeats);

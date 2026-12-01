@@ -9,7 +9,7 @@ var experiments = new Dictionary<string, Action>
     ["compare"] = () => new CompareExperiment(quick).Run(),
     ["scale"] = () => new ScaleExperiment(quick).Run(),
     ["sensitivity"] = () => new SensitivityExperiment(quick).Run(),
-    ["montecarlo"] = () => NotImplemented("montecarlo", 6),
+    ["montecarlo"] = () => new MonteCarloExperiment(quick).Run(),
 };
 
 if (command == "all")
@@ -43,5 +43,3 @@ Console.WriteLine("""
     Результаты: experiments/results/<эксперимент>/*.csv, графики: experiments/figures/<эксперимент>/*.png
     """);
 return command is null ? 0 : 1;
-
-static void NotImplemented(string name, int stage) => Console.WriteLine($"[{name}] ещё не реализован (этап {stage}).");
