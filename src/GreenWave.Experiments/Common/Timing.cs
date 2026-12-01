@@ -9,6 +9,9 @@ public static class Timing
     public static (T Result, double Ms) Median<T>(Func<T> action, int repeats = 5)
     {
         var result = action(); // прогрев: JIT и кэши
+        // Мусор от предыдущих расчётов (например, трассы ДП) не должен собираться посреди замеров.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
         var times = new double[repeats];
         for (int i = 0; i < repeats; i++)
         {

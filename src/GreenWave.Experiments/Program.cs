@@ -8,7 +8,7 @@ var experiments = new Dictionary<string, Action>
 {
     ["compare"] = () => new CompareExperiment(quick).Run(),
     ["scale"] = () => new ScaleExperiment(quick).Run(),
-    ["sensitivity"] = () => NotImplemented("sensitivity", 5),
+    ["sensitivity"] = () => new SensitivityExperiment(quick).Run(),
     ["montecarlo"] = () => NotImplemented("montecarlo", 6),
 };
 
