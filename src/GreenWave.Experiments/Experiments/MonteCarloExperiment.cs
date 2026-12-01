@@ -16,7 +16,11 @@ public sealed class MonteCarloExperiment(bool quick)
     private const string Name = "montecarlo";
     private const double SpeedStepKmh = 2;
     private const int Seed = 1;
-    private const double Threshold = 2;      // порог меры θ, с
+    private const double ClockSigma = 1; // σ нормального шума синхронизации часов, с
+
+    // Порог меры θ по правилу 3σ: он должен превышать нормальный шум часов (ложные срабатывания редки),
+    // а не подбираться под модель атаки. Перебор θ (threshold.png) — подтверждение выбора.
+    private const double Threshold = 3 * ClockSigma;
     private const double HistogramMargin = 2; // δ, при котором строятся гистограмма и «до и после меры»
     private const double HistogramBinKj = 25; // ширина столбца гистограммы ΔE, кДж
 
@@ -26,7 +30,7 @@ public sealed class MonteCarloExperiment(bool quick)
     // Short — подпись группы на узких панелях.
     private static readonly (string Id, string Title, string Short, IThreatScenario Scenario, SeriesStyle Style)[] Scenarios =
     [
-        ("clock_noise", "Шум часов (σ = 1 с)", "Шум часов", new ClockNoise(), Charts.ClockNoise),
+        ("clock_noise", $"Шум часов (σ = {ClockSigma} с)", "Шум часов", new ClockNoise(ClockSigma), Charts.ClockNoise),
         ("phase_spoofing", "Подмена (±3…10 с)", "Подмена", new PhaseSpoofing(), Charts.PhaseSpoofing),
         ("stale_data", "Устаревшие данные", "Устаревшие", new StaleData(), Charts.StaleData),
     ];
