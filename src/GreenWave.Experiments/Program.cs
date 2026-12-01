@@ -7,7 +7,7 @@ string? command = args.FirstOrDefault(a => !a.StartsWith("--"));
 var experiments = new Dictionary<string, Action>
 {
     ["compare"] = () => new CompareExperiment(quick).Run(),
-    ["scale"] = () => NotImplemented("scale", 4),
+    ["scale"] = () => new ScaleExperiment(quick).Run(),
     ["sensitivity"] = () => NotImplemented("sensitivity", 5),
     ["montecarlo"] = () => NotImplemented("montecarlo", 6),
 };

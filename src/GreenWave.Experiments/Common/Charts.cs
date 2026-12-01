@@ -1,12 +1,65 @@
 using ScottPlot;
+using ScottPlot.Plottables;
+using ScottPlot.TickGenerators;
 
 namespace GreenWave.Experiments.Common;
 
-/// <summary>Общее оформление графиков ScottPlot.</summary>
+/// <summary>Стиль серии: цвет, толщина линии и штрих.</summary>
+public sealed record SeriesStyle(Color Color, float LineWidth, LinePattern Pattern);
+
+/// <summary>
+/// Всё оформление графиков ScottPlot: размер картинки, шрифты, цвета и толщины.
+/// Эксперименты задают только данные и подписи, а стиль берут отсюда.
+/// </summary>
 public static class Charts
 {
+    private const int Width = 1000;
+    private const int Height = 600;
+    private const float TitleFontSize = 18;
+    private const float LabelFontSize = 15;
+    private const float TickFontSize = 12;
+    private const float LegendFontSize = 12;
+    private const float TextFontSize = 12;
+    private const float TextOffset = 5; // пикселей
+
     // Шрифт, в котором есть кириллица; Detect подбирает установленный в системе шрифт под строку.
     private static readonly string FontName = Fonts.Detect("Путь–время, кДж");
+
+    private static readonly IPalette Palette = new ScottPlot.Palettes.Category10();
+
+    /// <summary>Динамическое программирование.</summary>
+    public static SeriesStyle Dp { get; } = new(Palette.GetColor(0), 2.5f, LinePattern.Solid);
+
+    /// <summary>Генетический алгоритм.</summary>
+    public static SeriesStyle Ga { get; } = new(Palette.GetColor(1), 2, LinePattern.Solid);
+
+    /// <summary>Генетический алгоритм с увеличенным бюджетом (больше популяция и поколений).</summary>
+    public static SeriesStyle GaBig { get; } = new(Palette.GetColor(3), 2, LinePattern.Solid);
+
+    /// <summary>Полный перебор.</summary>
+    public static SeriesStyle BruteForce { get; } = new(Palette.GetColor(2), 2, LinePattern.Solid);
+
+    /// <summary>Теоретическая оценка роста полного перебора.</summary>
+    public static SeriesStyle BruteForceTheory { get; } = new(Palette.GetColor(2), 2, LinePattern.Dashed);
+
+    /// <summary>Базовая стратегия (все участки на vmax).</summary>
+    public static SeriesStyle Baseline { get; } = new(Colors.DimGray, 2, LinePattern.Dashed);
+
+    /// <summary>Опорная линия: оптимум, теоретическая оценка.</summary>
+    public static SeriesStyle Reference { get; } = new(Colors.Black, 2, LinePattern.Dashed);
+
+    /// <summary>Однотипные серии без особого смысла цвета (например, зёрна ГА), по порядку.</summary>
+    public static SeriesStyle Series(int index) => new(Palette.GetColor(index), 2, LinePattern.Solid);
+
+    private static readonly Color GreenSignal = Colors.Green;
+    private static readonly Color RedSignal = Colors.Red.WithAlpha(0.6);
+    private const float GreenSignalWidth = 7;
+    private const float RedSignalWidth = 2;
+    private const float PointAlpha = 0.35f; // отдельные значения рядом с медианой
+    private const float PointSize = 6;
+    private const float LineMarkerSize = 7;
+    private static readonly Color StopColor = Colors.DarkRed;
+    private const float StopMarkerSize = 11;
 
     public static Plot Create(string title, string xLabel, string yLabel)
     {
@@ -17,10 +70,107 @@ public static class Charts
         return plot;
     }
 
-    /// <summary>Сохраняет PNG; шрифт задаётся перед сохранением, чтобы применился ко всем подписям и легенде.</summary>
-    public static void Save(Plot plot, string path, int width = 1000, int height = 600)
+    /// <summary>Линия по точкам; <paramref name="markers"/> — отметить сами точки (для редких значений, например по n).</summary>
+    public static Scatter Line(Plot plot, double[] xs, double[] ys, SeriesStyle style, string? legend = null, bool markers = false)
+    {
+        var line = plot.Add.ScatterLine(xs, ys);
+        line.Color = style.Color;
+        line.LineWidth = style.LineWidth;
+        line.LinePattern = style.Pattern;
+        line.MarkerSize = markers ? LineMarkerSize : 0;
+        if (legend is not null) line.LegendText = legend;
+        return line;
+    }
+
+    /// <summary>Отдельные значения (полупрозрачные точки без линии) — показывают разброс вокруг медианы.</summary>
+    public static Scatter Points(Plot plot, double[] xs, double[] ys, SeriesStyle style, string? legend = null)
+    {
+        var points = plot.Add.ScatterPoints(xs, ys);
+        points.Color = style.Color.WithAlpha(PointAlpha);
+        points.MarkerSize = PointSize;
+        if (legend is not null) points.LegendText = legend;
+        return points;
+    }
+
+    /// <summary>Место остановки на красный.</summary>
+    public static Marker StopMarker(Plot plot, double x, double y, string? legend = null)
+    {
+        var marker = plot.Add.Marker(x, y);
+        marker.Color = StopColor;
+        marker.Size = StopMarkerSize;
+        if (legend is not null) marker.LegendText = legend;
+        return marker;
+    }
+
+    /// <summary>Горизонтальная опорная линия (оптимум и т. п.).</summary>
+    public static HorizontalLine ReferenceLine(Plot plot, double y, string? legend = null)
+    {
+        var line = plot.Add.HorizontalLine(y);
+        line.Color = Reference.Color;
+        line.LineWidth = Reference.LineWidth;
+        line.LinePattern = Reference.Pattern;
+        if (legend is not null) line.LegendText = legend;
+        return line;
+    }
+
+    /// <summary>Отрезок сигнала светофора на графике «путь–время»: зелёный — толстый, красный — тонкий.</summary>
+    public static LinePlot Signal(Plot plot, double t1, double t2, double distance, bool green, string? legend = null)
+    {
+        var line = plot.Add.Line(t1, distance, t2, distance);
+        line.Color = green ? GreenSignal : RedSignal;
+        line.LineWidth = green ? GreenSignalWidth : RedSignalWidth;
+        if (legend is not null) line.LegendText = legend;
+        return line;
+    }
+
+    /// <summary>Подпись, правый край которой в точке (x, y), над этой точкой.</summary>
+    public static Text LabelLeftOf(Plot plot, double x, double y, string text)
+    {
+        var label = plot.Add.Text(text, x, y);
+        label.LabelFontSize = TextFontSize;
+        label.LabelAlignment = Alignment.LowerRight;
+        label.OffsetY = -TextOffset; // над толстой полосой сигнала
+        return label;
+    }
+
+    /// <summary>
+    /// Логарифмическая ось Y: данные передаются как log10(значение), подписи делений — сами значения.
+    /// </summary>
+    public static void LogScaleY(Plot plot)
+    {
+        plot.Axes.Left.TickGenerator = new NumericAutomatic
+        {
+            MinorTickGenerator = new LogMinorTickGenerator(),
+            IntegerTicksOnly = true,
+            LabelFormatter = y => y is >= -3 and <= 3
+                ? Math.Pow(10, y).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+                : $"10^{y:0}",
+        };
+    }
+
+    /// <summary>Деления оси X только в заданных точках (например, в значениях n).</summary>
+    public static void TicksX(Plot plot, IEnumerable<double> positions)
+    {
+        var xs = positions.Distinct().Order().ToArray();
+        plot.Axes.Bottom.SetTicks(xs, xs.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+    }
+
+    public static void Legend(Plot plot, Alignment alignment) => plot.ShowLegend(alignment);
+
+    /// <summary>Легенда справа за областью построения — для плотных графиков, где внутри ей нет места.</summary>
+    public static void LegendOutside(Plot plot) => plot.ShowLegend(Edge.Right);
+
+    /// <summary>Сохраняет PNG; шрифт и размеры задаются перед сохранением, чтобы применились ко всем подписям и легенде.</summary>
+    public static void Save(Plot plot, string path)
     {
         plot.Font.Set(FontName);
-        plot.SavePng(path, width, height);
+        plot.Axes.Title.Label.FontSize = TitleFontSize;
+        foreach (var axis in plot.Axes.GetAxes())
+        {
+            axis.Label.FontSize = LabelFontSize;
+            axis.TickLabelStyle.FontSize = TickFontSize;
+        }
+        plot.Legend.FontSize = LegendFontSize;
+        plot.SavePng(path, Width, Height);
     }
 }

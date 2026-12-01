@@ -50,6 +50,7 @@ public sealed class CompareExperiment(bool quick)
         var runs = new CsvTable("seed", "found", "energy_kj", "time_s", "matches_dp", "best_generation", "runtime_ms");
         var convergence = new CsvTable("seed", "generation", "best_energy_kj");
         var series = new List<(int Seed, double[] Generations, double[] EnergyKj)>();
+        int maxBestGeneration = 0; // по зёрнам, показанным на графике сходимости
         var found = new List<double>();
         int matches = 0;
         foreach (int seed in _gaSeeds)
@@ -71,6 +72,7 @@ public sealed class CompareExperiment(bool quick)
 
             if (seed <= ConvergenceSeeds)
             {
+                maxBestGeneration = Math.Max(maxBestGeneration, bestGeneration ?? best.Length - 1);
                 var points = best.Select((e, g) => (Generation: g, Energy: e)).Where(p => p.Energy is not null).ToArray();
                 foreach (var p in points) convergence.Add(seed, p.Generation, p.Energy!.Value / 1000);
                 series.Add((seed, points.Select(p => (double)p.Generation).ToArray(), points.Select(p => p.Energy!.Value / 1000).ToArray()));
@@ -92,13 +94,13 @@ public sealed class CompareExperiment(bool quick)
 
         string figures = Paths.Figures(Name);
         TimeDistanceChart(problem, dp, baseline, Path.Combine(figures, "time_distance.png"));
-        ConvergenceChart(series, dp.Energy / 1000, Path.Combine(figures, "ga_convergence.png"));
+        ConvergenceChart(series, maxBestGeneration, dp.Energy / 1000, Path.Combine(figures, "ga_convergence.png"));
 
         Console.WriteLine($"  CSV: {Paths.Relative(results)}");
         Console.WriteLine($"  графики: {Paths.Relative(figures)}");
     }
 
-    /// <summary>Путь–время: полосы зелёного на координатах светофоров, траектории ДП и базовой стратегии.</summary>
+    /// <summary>Путь–время: сигналы светофоров на их координатах, траектории ДП и базовой стратегии, остановки базовой стратегии.</summary>
     private static void TimeDistanceChart(GreenWaveProblem problem, RouteResult dp, RouteResult baseline, string path)
     {
         var plot = Charts.Create("Задача 8.1: путь–время", "Время, с", "Путь, м");
@@ -107,37 +109,42 @@ public sealed class CompareExperiment(bool quick)
         double tMax = Math.Ceiling(Math.Max(dp.Time, baseline.Time) / 10) * 10 + 10;
 
         double distance = 0;
-        bool greenInLegend = false;
-        foreach (var segment in problem.Road.Segments)
+        int lightNumber = 0;
+        var stopLines = new double[problem.Road.Segments.Length];
+        for (int i = 0; i < problem.Road.Segments.Length; i++)
         {
+            var segment = problem.Road.Segments[i];
             distance += segment.Length;
+            stopLines[i] = distance;
             if (segment.Light is not { } light) continue;
 
-            var red = plot.Add.Line(0, distance, tMax, distance);
-            red.LineWidth = 2;
-            red.Color = Colors.Red.WithAlpha(0.6);
+            lightNumber++;
+            Charts.Signal(plot, 0, tMax, distance, green: false, lightNumber == 1 ? "Красный" : null);
+            bool first = lightNumber == 1;
             foreach (var (start, end) in GreenIntervals(light, tMax))
             {
-                var green = plot.Add.Line(start, distance, end, distance);
-                green.LineWidth = 7;
-                green.Color = Colors.Green;
-                if (!greenInLegend) { green.LegendText = "Зелёный"; greenInLegend = true; }
+                Charts.Signal(plot, start, end, distance, green: true, first ? "Зелёный" : null);
+                first = false;
             }
+            Charts.LabelLeftOf(plot, tMax, distance, $"Св. {lightNumber}");
         }
 
-        var baselineLine = plot.Add.ScatterLine(baselineTrajectory.Select(p => p.Time).ToArray(), baselineTrajectory.Select(p => p.Distance).ToArray());
-        baselineLine.LegendText = $"Базовая стратегия: {baseline.Energy / 1000:F2} кДж, {baseline.Time:F1} с";
-        baselineLine.LineWidth = 2;
-        baselineLine.LinePattern = LinePattern.Dashed;
-        baselineLine.Color = Colors.DimGray;
+        Charts.Line(plot, baselineTrajectory.Select(p => p.Time).ToArray(), baselineTrajectory.Select(p => p.Distance).ToArray(),
+            Charts.Baseline, $"Базовая стратегия: {baseline.Energy / 1000:F2} кДж, {baseline.Time:F1} с");
+        Charts.Line(plot, dpTrajectory.Select(p => p.Time).ToArray(), dpTrajectory.Select(p => p.Distance).ToArray(),
+            Charts.Dp, $"ДП: {dp.Energy / 1000:F2} кДж, {dp.Time:F1} с");
 
-        var dpLine = plot.Add.ScatterLine(dpTrajectory.Select(p => p.Time).ToArray(), dpTrajectory.Select(p => p.Distance).ToArray());
-        dpLine.LegendText = $"ДП: {dp.Energy / 1000:F2} кДж, {dp.Time:F1} с";
-        dpLine.LineWidth = 2.5f;
-        dpLine.Color = Colors.Blue;
+        // Остановка — у стоп-линии в момент окончания торможения (SegmentResult.ArrivalTime).
+        bool stopInLegend = false;
+        for (int i = 0; i < baseline.Segments.Length; i++)
+        {
+            if (!baseline.Segments[i].Stopped) continue;
+            Charts.StopMarker(plot, baseline.Segments[i].ArrivalTime, stopLines[i], stopInLegend ? null : "Остановка базовой стратегии");
+            stopInLegend = true;
+        }
 
         plot.Axes.SetLimits(0, tMax, 0, distance + 50);
-        plot.ShowLegend(Alignment.LowerRight);
+        Charts.LegendOutside(plot);
         Charts.Save(plot, path);
     }
 
@@ -152,23 +159,19 @@ public sealed class CompareExperiment(bool quick)
         }
     }
 
-    /// <summary>Лучшая энергия среди допустимых особей по поколениям и оптимум ДП.</summary>
-    private static void ConvergenceChart(List<(int Seed, double[] Generations, double[] EnergyKj)> series, double dpEnergyKj, string path)
+    /// <summary>
+    /// Лучшая энергия среди допустимых особей по поколениям и оптимум ДП. Ось X — до max(best_generation) + 10
+    /// по показанным зёрнам, но не меньше 20 поколений.
+    /// </summary>
+    private static void ConvergenceChart(List<(int Seed, double[] Generations, double[] EnergyKj)> series,
+        int maxBestGeneration, double dpEnergyKj, string path)
     {
         var plot = Charts.Create("Сходимость ГА на задаче 8.1", "Поколение", "Лучшая E допустимых особей, кДж");
-        foreach (var (seed, generations, energy) in series)
-        {
-            var line = plot.Add.ScatterLine(generations, energy);
-            line.LegendText = $"ГА, зерно {seed}";
-            line.LineWidth = 2;
-        }
-        var optimum = plot.Add.HorizontalLine(dpEnergyKj);
-        optimum.LegendText = $"Оптимум ДП: {dpEnergyKj:F2} кДж";
-        optimum.LinePattern = LinePattern.Dashed;
-        optimum.LineWidth = 2;
-        optimum.Color = Colors.Black;
-        plot.Axes.SetLimitsX(0, series.Max(x => x.Generations[^1]));
-        plot.ShowLegend(Alignment.UpperRight);
+        for (int i = 0; i < series.Count; i++)
+            Charts.Line(plot, series[i].Generations, series[i].EnergyKj, Charts.Series(i), $"ГА, зерно {series[i].Seed}");
+        Charts.ReferenceLine(plot, dpEnergyKj, $"Оптимум ДП: {dpEnergyKj:F2} кДж");
+        plot.Axes.SetLimitsX(0, Math.Max(20, maxBestGeneration + 10));
+        Charts.Legend(plot, Alignment.UpperRight);
         Charts.Save(plot, path);
     }
 }
