@@ -2,6 +2,7 @@ using GreenWave.Domain;
 using GreenWave.Domain.Entities;
 using GreenWave.Domain.Models;
 using GreenWave.Domain.Motion;
+using GreenWave.Domain.Risk;
 using GreenWave.Domain.Solvers;
 
 namespace GreenWave.Domain.Tests;

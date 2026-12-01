@@ -3,6 +3,7 @@ using GreenWave.Api;
 using GreenWave.Domain;
 using GreenWave.Domain.Models;
 using GreenWave.Domain.Motion;
+using GreenWave.Domain.Risk;
 using GreenWave.Domain.Solvers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -101,21 +102,13 @@ app.MapPost("/api/trajectory", (TrajectoryRequest request) =>
         var model = new MotionModel(request.Problem);
         if (request.Speeds is null || request.Speeds.Length != request.Problem.Road.Segments.Length)
             throw new ArgumentException("Число скоростей должно совпадать с числом участков.");
-        var state = new CarState(0, request.Problem.InitialSpeed);
-        var segments = new List<SegmentResult>();
-        for (int i = 0; i < request.Speeds.Length; i++)
-        {
-            double speed = request.Speeds[i];
-            if (!double.IsFinite(speed) || speed < request.Problem.Limits.MinSpeed || speed > request.Problem.Limits.MaxSpeed)
-                throw new ArgumentException("Скорость вне допустимого диапазона.");
-            var result = model.Drive(request.Problem.Road.Segments[i], state, speed);
-            // Нельзя строить физическую траекторию при нехватке пути на разгон/торможение.
-            if (result.LengthShortage > 0)
-                return Results.Ok(new { trajectory = (IReadOnlyList<TrajectoryPoint>?)null });
-            segments.Add(result);
-            state = result.ResultState;
-        }
-        return Results.Ok(new { trajectory = Trajectory.Build(request.Problem, segments) });
+        if (request.Speeds.Any(v => !double.IsFinite(v) || v < request.Problem.Limits.MinSpeed || v > request.Problem.Limits.MaxSpeed))
+            throw new ArgumentException("Скорость вне допустимого диапазона.");
+        var route = model.DriveRoute(request.Speeds);
+        // Нельзя строить физическую траекторию при нехватке пути на разгон/торможение.
+        if (route.Segments.Any(s => s.LengthShortage > 0))
+            return Results.Ok(new { trajectory = (IReadOnlyList<TrajectoryPoint>?)null });
+        return Results.Ok(new { trajectory = Trajectory.Build(request.Problem, route.Segments) });
     }
     catch (ArgumentException e)
     {

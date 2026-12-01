@@ -115,4 +115,51 @@ public class MotionModelTests
         Assert.True(result.Stopped);
         Assert.Equal(20, result.LengthShortage, Eps);
     }
+
+    [Theory]
+    [InlineData(new double[] { 54, 54, 54, 54, 54 })]
+    [InlineData(new double[] { 60, 60, 60, 60, 60 })]
+    [InlineData(new double[] { 20, 60, 36, 48, 30 })]
+    public void DriveRoute_MatchesManualDrive(double[] speedsKmh)
+    {
+        // Задача 8.1 с Tmax = 125 с, как в экспериментах.
+        var problem = Samples.TestProblem1() with { Limits = Samples.TestProblem1().Limits with { MaxTime = 125 } };
+        var model = new MotionModel(problem);
+        var speeds = speedsKmh.Select(v => v / 3.6).ToArray();
+
+        var route = model.DriveRoute(speeds);
+
+        var state = new CarState(0, problem.InitialSpeed);
+        Assert.Equal(problem.Road.Segments.Length, route.Segments.Length);
+        for (int i = 0; i < speeds.Length; i++)
+        {
+            var expected = model.Drive(problem.Road.Segments[i], state, speeds[i]);
+            Assert.Equal(expected, route.Segments[i]);
+            state = expected.ResultState;
+        }
+        Assert.Equal(state.Time, route.Time);
+    }
+
+    [Fact]
+    public void DriveRoute_ContinuesAfterLengthShortage()
+    {
+        var first = new Segment(50, null);
+        var second = new Segment(300, null);
+        var model = Model(first, second);
+
+        var route = model.DriveRoute([15, 15]);
+
+        Assert.Equal(25, route.Segments[0].LengthShortage, Eps);
+        Assert.Equal(model.Drive(second, route.Segments[0].ResultState, 15), route.Segments[1]);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    public void DriveRoute_WrongSpeedCount_Throws(int count)
+    {
+        var model = new MotionModel(Samples.TestProblem1());
+
+        Assert.Throws<ArgumentException>(() => model.DriveRoute(Enumerable.Repeat(50 / 3.6, count).ToArray()));
+    }
 }

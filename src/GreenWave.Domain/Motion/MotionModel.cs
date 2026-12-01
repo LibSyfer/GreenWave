@@ -1,5 +1,6 @@
 using GreenWave.Domain.Entities;
 using GreenWave.Domain.Models;
+using GreenWave.Domain.Solvers;
 
 namespace GreenWave.Domain.Motion;
 
@@ -65,5 +66,25 @@ public sealed class MotionModel
             new CarState(passTime, 0),
             energy,
             Math.Max(0, accelerationDistance + brakingDistance - segment.Length));
+    }
+
+    /// <summary>
+    /// Проезжает все сегменты задачи с заданными скоростями; маршрут не прерывается при нехватке длины —
+    /// она видна в <see cref="SegmentResult.LengthShortage"/> каждого сегмента.
+    /// </summary>
+    public RouteResult DriveRoute(IReadOnlyList<double> speeds)
+    {
+        var segments = Problem.Road.Segments;
+        if (speeds.Count != segments.Length)
+            throw new ArgumentException("Число скоростей должно совпадать с числом участков.");
+
+        var results = new SegmentResult[segments.Length];
+        var state = new CarState(0, Problem.InitialSpeed);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            results[i] = Drive(segments[i], state, speeds[i]);
+            state = results[i].ResultState;
+        }
+        return new RouteResult(results);
     }
 }

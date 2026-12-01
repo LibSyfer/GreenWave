@@ -189,22 +189,10 @@ public sealed class GeneticSolver
 
     private static GaIndividual Evaluate(MotionModel model, double[] speeds, int id, int[] genes, GaOrigin origin)
     {
-        var problem = model.Problem;
-        var segments = new SegmentResult[genes.Length];
-        var state = new CarState(0, problem.InitialSpeed);
-        double energy = 0, shortage = 0;
-
-        for (int i = 0; i < genes.Length; i++)
-        {
-            var result = model.Drive(problem.Road.Segments[i], state, speeds[genes[i]]);
-            segments[i] = result;
-            energy += result.Energy;
-            shortage += result.LengthShortage;
-            state = result.ResultState;
-        }
-
-        double overrun = Math.Max(0, state.Time - problem.Limits.MaxTime);
-        return new GaIndividual(id, genes, segments, energy, shortage, overrun, origin);
+        var route = model.DriveRoute(genes.Select(g => speeds[g]).ToArray());
+        double shortage = route.Segments.Sum(s => s.LengthShortage);
+        double overrun = Math.Max(0, route.Time - model.Problem.Limits.MaxTime);
+        return new GaIndividual(id, genes, route.Segments, route.Energy, shortage, overrun, origin);
     }
 
     /// <summary>Меньше — лучше: нарушение, затем энергия, затем время.</summary>

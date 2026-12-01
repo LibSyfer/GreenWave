@@ -1,8 +1,9 @@
 using GreenWave.Domain.Entities;
 using GreenWave.Domain.Models;
 using GreenWave.Domain.Motion;
+using GreenWave.Domain.Solvers;
 
-namespace GreenWave.Domain.Solvers;
+namespace GreenWave.Domain.Risk;
 
 public sealed record MonteCarloOptions(int Experiments = 1000, double PhaseShift = 3, int Seed = 1);
 
@@ -35,17 +36,9 @@ public static class MonteCarloSimulation
             for (int j = 0; j < lights; j++) random.NextDouble();
         }
         var scenario = NextScenario(problem, random, options.PhaseShift);
-        var model = new MotionModel(scenario);
-        var state = new CarState(0, problem.InitialSpeed);
-        var segments = new List<SegmentResult>();
-        for (int i = 0; i < scenario.Road.Segments.Length; i++)
-        {
-            var result = model.Drive(scenario.Road.Segments[i], state, speeds[i]);
-            if (result.LengthShortage > 0) return new(scenario, null, i + 1);
-            segments.Add(result);
-            state = result.ResultState;
-        }
-        return new(scenario, new RouteResult(segments.ToArray()), null);
+        var route = new MotionModel(scenario).DriveRoute(speeds);
+        int shortage = Array.FindIndex(route.Segments, s => s.LengthShortage > 0);
+        return shortage >= 0 ? new(scenario, null, shortage + 1) : new(scenario, route, null);
     }
 
     private static void Validate(GreenWaveProblem problem, IReadOnlyList<double> speeds, MonteCarloOptions options)
@@ -66,15 +59,7 @@ public static class MonteCarloSimulation
         Validate(problem, speeds, options);
 
         var random = new Random(options.Seed);
-        var baseline = new bool[speeds.Count];
-        var nominalModel = new MotionModel(problem);
-        var nominalState = new CarState(0, problem.InitialSpeed);
-        for (int i = 0; i < speeds.Count; i++)
-        {
-            var segment = nominalModel.Drive(problem.Road.Segments[i], nominalState, speeds[i]);
-            baseline[i] = segment.Stopped;
-            nominalState = segment.ResultState;
-        }
+        var baseline = new MotionModel(problem).DriveRoute(speeds).Segments.Select(s => s.Stopped).ToArray();
         var times = new List<double>(options.Experiments);
         int invalid = 0, withStops = 0, overTime = 0, totalStops = 0;
         for (int experiment = 0; experiment < options.Experiments; experiment++)
@@ -82,28 +67,22 @@ public static class MonteCarloSimulation
             cancellationToken.ThrowIfCancellationRequested();
             // Сдвиг фиксируется на весь прогон, исходная задача не изменяется.
             var scenario = NextScenario(problem, random, options.PhaseShift);
-            var segments = scenario.Road.Segments;
-            var model = new MotionModel(scenario);
-            var state = new CarState(0, problem.InitialSpeed);
-            int stops = 0;
-            bool valid = true;
-            bool newStops = false;
-            int? invalidSegment = null;
-            for (int i = 0; i < segments.Length; i++)
+            var route = new MotionModel(scenario).DriveRoute(speeds);
+            // Как и раньше, поездка считается до первого сегмента с нехваткой длины.
+            int shortage = Array.FindIndex(route.Segments, s => s.LengthShortage > 0);
+            if (shortage >= 0)
             {
-                var result = model.Drive(segments[i], state, speeds[i]);
-                if (result.LengthShortage > 0) { valid = false; invalidSegment = i + 1; break; }
-                state = result.ResultState;
-                if (result.Stopped) stops++;
-                if (result.Stopped && !baseline[i]) newStops = true;
+                summaries?.Add(new(experiment + 1, null, null, false, false, shortage + 1));
+                invalid++;
+                continue;
             }
-            summaries?.Add(new(experiment + 1, valid ? stops : null, valid ? state.Time : null,
-                valid && newStops, valid && state.Time > problem.Limits.MaxTime, invalidSegment));
-            if (!valid) { invalid++; continue; }
-            times.Add(state.Time);
+            int stops = route.Stops;
+            bool newStops = route.Segments.Where((s, i) => s.Stopped && !baseline[i]).Any();
+            summaries?.Add(new(experiment + 1, stops, route.Time, newStops, route.Time > problem.Limits.MaxTime, null));
+            times.Add(route.Time);
             totalStops += stops;
             if (stops > 0) withStops++;
-            if (state.Time > problem.Limits.MaxTime) overTime++;
+            if (route.Time > problem.Limits.MaxTime) overTime++;
         }
         times.Sort();
         int count = times.Count;
