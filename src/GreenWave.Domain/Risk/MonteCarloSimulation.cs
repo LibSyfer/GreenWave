@@ -4,16 +4,18 @@ using GreenWave.Domain.Solvers;
 
 namespace GreenWave.Domain.Risk;
 
-public sealed record MonteCarloOptions(int Experiments = 1000, double PhaseShift = 3, int Seed = 1);
+/// <param name="Scenario">Сценарий искажения расписания; null — равномерный сдвиг ±PhaseShift (<see cref="UniformShift"/>).</param>
+public sealed record MonteCarloOptions(int Experiments = 1000, double PhaseShift = 3, int Seed = 1, IThreatScenario? Scenario = null);
 
+/// <param name="Risk">Энергетические показатели и доля неожиданных красных по тем же поездкам.</param>
 public sealed record MonteCarloStatistics(
     int Experiments, double PhaseShift, int Seed, int ValidExperiments, int InvalidExperiments,
     int WithStops, int OverTime, double? StopProbability, double? OverTimeProbability,
-    double? MeanStops, double? MeanTime, double? Percentile95);
+    double? MeanStops, double? MeanTime, double? Percentile95, RiskStatistics Risk);
 
 /// <summary>
-/// Проверка фиксированного маршрута при независимом сдвиге фаз, равномерном в [-PhaseShift, PhaseShift].
-/// Обёртка над <see cref="RiskSimulation"/> со сценарием <see cref="UniformShift"/> для веб-экрана Монте-Карло.
+/// Проверка фиксированного маршрута при искажённом расписании (по умолчанию — независимый сдвиг фаз,
+/// равномерный в [-PhaseShift, PhaseShift]). Обёртка над <see cref="RiskSimulation"/> для веб-экрана Монте-Карло.
 /// </summary>
 public static class MonteCarloSimulation
 {
@@ -24,7 +26,7 @@ public static class MonteCarloSimulation
         Validate(problem, speeds, options);
         if (experimentIndex < 0 || experimentIndex >= options.Experiments)
             throw new ArgumentException("Номер эксперимента вне диапазона.");
-        var trip = RiskSimulation.Replay(problem, Plan(problem, speeds), new UniformShift(options.PhaseShift),
+        var trip = RiskSimulation.Replay(problem, Plan(problem, speeds), Scenario(options),
             new RiskOptions(options.Experiments, options.Seed), experimentIndex, cancellationToken: cancellationToken);
         return new(trip.Actual, trip.Infeasible ? null : trip.Fact, trip.InfeasibleSegment);
     }
@@ -41,6 +43,8 @@ public static class MonteCarloSimulation
             throw new ArgumentException("Некорректные скорости исходного маршрута.");
     }
 
+    private static IThreatScenario Scenario(MonteCarloOptions options) => options.Scenario ?? new UniformShift(options.PhaseShift);
+
     /// <summary>Исходный маршрут как план: проезд заявленного расписания с заданными скоростями.</summary>
     private static RouteResult Plan(GreenWaveProblem problem, IReadOnlyList<double> speeds)
         => new MotionModel(problem).DriveRoute(speeds);
@@ -49,7 +53,7 @@ public static class MonteCarloSimulation
         MonteCarloOptions options, CancellationToken cancellationToken = default, List<MonteCarloSummary>? summaries = null)
     {
         Validate(problem, speeds, options);
-        var trips = RiskSimulation.Run(problem, Plan(problem, speeds), new UniformShift(options.PhaseShift),
+        var trips = RiskSimulation.Run(problem, Plan(problem, speeds), Scenario(options),
             new RiskOptions(options.Experiments, options.Seed), cancellationToken: cancellationToken);
 
         // Поездки с нехваткой длины в статистику времени и остановок не входят.
@@ -64,7 +68,8 @@ public static class MonteCarloSimulation
             count == 0 ? null : (double)overTime / count,
             count == 0 ? null : (double)valid.Sum(t => t.Fact.Stops) / count,
             count == 0 ? null : times.Average(),
-            RiskStatistics.Percentile(times, 0.95));
+            RiskStatistics.Percentile(times, 0.95),
+            RiskStatistics.From(trips));
     }
 }
 

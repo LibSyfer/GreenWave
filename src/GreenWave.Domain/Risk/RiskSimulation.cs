@@ -7,8 +7,12 @@ namespace GreenWave.Domain.Risk;
 /// <param name="Trips">Число поездок.</param>
 /// <param name="Seed">Зерно генератора искажений: одно зерно — одинаковые реальные расписания в поездке номер k.</param>
 /// <param name="CrossCheck">Включена ли мера «сверка двух источников» (<see cref="Risk.CrossCheck"/>).</param>
-/// <param name="CrossCheckThreshold">Порог θ меры, с: при расхождении больше θ хотя бы у одного светофора совет не выдаётся.</param>
-public sealed record RiskOptions(int Trips = 10000, int Seed = 1, bool CrossCheck = false, double CrossCheckThreshold = 2);
+/// <param name="CrossCheckThreshold">
+/// Порог θ меры, с: при расхождении больше θ хотя бы у одного светофора совет не выдаётся.
+/// По умолчанию 3 с — правило 3σ: порог должен превышать нормальный шум синхронизации часов (σ = 1 с),
+/// а не подбираться под модель атаки.
+/// </param>
+public sealed record RiskOptions(int Trips = 10000, int Seed = 1, bool CrossCheck = false, double CrossCheckThreshold = 3);
 
 /// <summary>Одна поездка Монте-Карло.</summary>
 /// <param name="Number">Номер поездки, с 1.</param>

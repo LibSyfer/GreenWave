@@ -157,6 +157,31 @@ export async function fetchSamples(): Promise<Sample[]> {
   return response.json()
 }
 
+/** Сценарий искажения расписания: uniform — ±s, clock_noise — шум часов N(0, σ), phase_spoofing — подмена 3…10 с у одного светофора, stale_data — устаревшие данные. */
+export type MonteCarloScenario = 'uniform' | 'clock_noise' | 'phase_spoofing' | 'stale_data'
+
+/** Сценарии Монте-Карло; parameter — подпись поля параметра (null — параметров нет). */
+export const SCENARIOS: { id: MonteCarloScenario; title: string; parameter: string | null }[] = [
+  { id: 'uniform', title: 'Равномерный сдвиг фаз', parameter: 'Сдвиг фаз, ±с' },
+  { id: 'clock_noise', title: 'Шум часов (сбой)', parameter: 'σ шума, с' },
+  { id: 'phase_spoofing', title: 'Подмена расписания (атака)', parameter: null },
+  { id: 'stale_data', title: 'Устаревшие данные', parameter: null },
+]
+
+/** Энергетические показатели (Дж, с, доли 0…1). Доли событий — от всех поездок; E, ΔE, ΔT — по физически допустимым. */
+export interface RiskStatistics {
+  trips: number
+  feasible: number
+  newStopRate: number
+  lateRate: number | null
+  meanDeltaEnergy: number | null
+  p95DeltaEnergy: number | null
+  meanEnergyFact: number | null
+  p95EnergyFact: number | null
+  meanDeltaTime: number | null
+  p95DeltaTime: number | null
+}
+
 export interface MonteCarloStatistics {
   experiments: number
   phaseShift: number
@@ -170,6 +195,7 @@ export interface MonteCarloStatistics {
   meanStops: number | null
   meanTime: number | null
   percentile95: number | null
+  risk: RiskStatistics
 }
 
 export interface MonteCarloResponse extends SolveResponse {
@@ -177,13 +203,14 @@ export interface MonteCarloResponse extends SolveResponse {
     experiments: number
     phaseShift: number
     seed: number
+    scenario: MonteCarloScenario
     displayedSolver: 'dp' | 'ga' | null
     comparisons: { solver: 'dp' | 'ga'; title: string; route: Route | null; trajectory: TrajectoryPoint[] | null; statistics: MonteCarloStatistics | null; experiments: MonteCarloSummary[] }[]
   }
 }
 
-export function solveMonteCarlo(problem: Problem, speedStepKmh: number, experiments: number, phaseShift: number, timeStep: number, options: GaRunOptions): Promise<MonteCarloResponse> {
-  return post('/api/solve/monte-carlo', { problem, speedStepKmh, experiments, phaseShift, timeStep, ...options })
+export function solveMonteCarlo(problem: Problem, speedStepKmh: number, experiments: number, phaseShift: number, timeStep: number, options: GaRunOptions, scenario: MonteCarloScenario): Promise<MonteCarloResponse> {
+  return post('/api/solve/monte-carlo', { problem, speedStepKmh, experiments, phaseShift, timeStep, ...options, scenario })
 }
 
 export interface MonteCarloExperiment {
@@ -212,6 +239,7 @@ export interface MonteCarloSnapshot {
 export function fetchMonteCarloExperiment(problem: Problem, speeds: number[], comparison: MonteCarloResponse['monteCarlo'], experiment: number, signal: AbortSignal): Promise<MonteCarloExperiment> {
   return post('/api/solve/monte-carlo/experiment', {
     problem, speeds, experiments: comparison.experiments, phaseShift: comparison.phaseShift, seed: comparison.seed, experiment,
+    scenario: comparison.scenario,
   }, signal)
 }
 

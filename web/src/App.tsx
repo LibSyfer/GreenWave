@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  solveMonteCarlo, fetchMonteCarloExperiment, type MonteCarloSnapshot, type MonteCarloResponse,
+  solveMonteCarlo, fetchMonteCarloExperiment, type MonteCarloSnapshot, type MonteCarloResponse, type MonteCarloScenario, SCENARIOS,
   fetchSamples,
   solve,
   solveDpTrace,
@@ -47,6 +47,8 @@ export default function App() {
   const [timeStep, setTimeStep] = useState(0.1)
   const [experiments, setExperiments] = useState(1000)
   const [phaseShift, setPhaseShift] = useState(3)
+  const [scenario, setScenario] = useState<MonteCarloScenario>('uniform')
+  const scenarioInfo = SCENARIOS.find(x => x.id === scenario)!
   const [mcNumber, setMcNumber] = useState<number | null>(null)
   const [mcSnapshot, setMcSnapshot] = useState<MonteCarloSnapshot | null>(null)
   const [gaOptions, setGaOptions] = useState<GaRunOptions>({ populationSize: 60, generations: 100, seed: 1 })
@@ -118,7 +120,7 @@ export default function App() {
     try {
       setResult(
         selectedSolver === 'montecarlo'
-          ? { kind: 'montecarlo', data: await solveMonteCarlo(problem, speedStepKmh, experiments, phaseShift, timeStep, gaOptions) }
+          ? { kind: 'montecarlo', data: await solveMonteCarlo(problem, speedStepKmh, experiments, scenarioInfo.parameter ? phaseShift : 3, timeStep, gaOptions, scenario) }
           : selectedSolver === 'dp'
           ? { kind: 'dp', data: await solveDpTrace(problem, speedStepKmh, timeStep) }
           : selectedSolver === 'ga'
@@ -183,11 +185,17 @@ export default function App() {
                   onChange={e => { setExperiments(e.target.valueAsNumber); setResult(null) }} />
               </label>
               <label className="field">
-                <span>Сдвиг фаз, ±с</span>
+                <span>Сценарий</span>
+                <select aria-label="Сценарий" value={scenario} onChange={e => { setScenario(e.target.value as MonteCarloScenario); setResult(null) }}>
+                  {SCENARIOS.map(x => <option key={x.id} value={x.id}>{x.title}</option>)}
+                </select>
+              </label>
+              {scenarioInfo.parameter && <label className="field">
+                <span>{scenarioInfo.parameter}</span>
                 <input type="number" min={0} max={60} step={0.1} value={Number.isNaN(phaseShift) ? '' : phaseShift}
                   onChange={e => { setPhaseShift(e.target.valueAsNumber); setResult(null) }} />
-              </label>
-              <p className="muted note">Автоматическое сравнение маршрутов ДП и ГА при одинаковых сдвигах фаз.</p>
+              </label>}
+              <p className="muted note">Автоматическое сравнение маршрутов ДП и ГА при одинаковых искажениях расписания.</p>
             </>}
             {(solver === 'dp' || solver === 'montecarlo') && (
               <label className="field">
@@ -213,7 +221,8 @@ export default function App() {
           </section>
 
           <button className="primary" onClick={() => run()} disabled={!form || loading || (solver === 'montecarlo' &&
-            (!Number.isInteger(experiments) || experiments < 1 || experiments > 100000 || !Number.isFinite(phaseShift) || phaseShift < 0 || phaseShift > 60))}>
+            (!Number.isInteger(experiments) || experiments < 1 || experiments > 100000 ||
+              (scenarioInfo.parameter !== null && (!Number.isFinite(phaseShift) || phaseShift < 0 || phaseShift > 60))))}>
             {loading ? 'Считаем…' : 'Решить'}
           </button>
         </aside>

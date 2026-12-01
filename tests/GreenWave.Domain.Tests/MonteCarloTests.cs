@@ -127,4 +127,37 @@ public class MonteCarloTests
         Assert.Throws<ArgumentException>(() => MonteCarloSimulation.Run(
             Samples.TestProblem1(), Enumerable.Repeat(50 / 3.6, 5).ToArray(), new(count)));
     }
+
+    [Fact]
+    public void DefaultScenario_IsUniformShift()
+    {
+        var problem = Samples.TestProblem1();
+        var route = new DynamicProgrammingSolver(new DpOptions(2 / 3.6)).Solve(new MotionModel(problem))!;
+        var byDefault = MonteCarloSimulation.Run(problem, route.Speeds, new(500, 3));
+        var explicitly = MonteCarloSimulation.Run(problem, route.Speeds, new(500, 3, Scenario: new UniformShift(3)));
+        Assert.Equal(byDefault, explicitly);
+    }
+
+    [Theory]
+    [MemberData(nameof(Scenarios))]
+    public void Scenario_IsPassedToRiskSimulation(IThreatScenario scenario)
+    {
+        var problem = Samples.TestProblem1();
+        var route = new DynamicProgrammingSolver(new DpOptions(2 / 3.6)).Solve(new MotionModel(problem))!;
+        var options = new MonteCarloOptions(500, 3, 7, scenario);
+        var plan = new MotionModel(problem).DriveRoute(route.Speeds);
+        var trips = RiskSimulation.Run(problem, plan, scenario, new RiskOptions(500, 7));
+
+        var statistics = MonteCarloSimulation.Run(problem, route.Speeds, options);
+        Assert.Equal(RiskStatistics.From(trips), statistics.Risk);
+        Assert.Equal(trips.Count(t => !t.Infeasible), statistics.ValidExperiments);
+
+        var replay = MonteCarloSimulation.Replay(problem, route.Speeds, options, 42);
+        Assert.Equal(trips[42].Actual.Road.Segments, replay.Problem.Road.Segments);
+    }
+
+    public static TheoryData<IThreatScenario> Scenarios => new() { new ClockNoise(), new PhaseSpoofing(), new StaleData() };
+
+    [Fact]
+    public void DefaultCrossCheckThreshold_IsThreeSigma() => Assert.Equal(3, new RiskOptions().CrossCheckThreshold);
 }
