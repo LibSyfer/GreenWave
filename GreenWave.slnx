@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/GreenWave.Api/GreenWave.Api.csproj" />
+    <Project Path="src/GreenWave.Experiments/GreenWave.Experiments.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/GreenWave.Domain.Tests/GreenWave.Domain.Tests.csproj" />

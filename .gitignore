@@ -365,3 +365,6 @@ FodyWeavers.xsd
 *.local.log
 *.local.err.log
 *.tsbuildinfo
+
+experiments/results/
+experiments/figures/
