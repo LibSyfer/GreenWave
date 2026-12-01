@@ -1,4 +1,3 @@
-using GreenWave.Domain.Entities;
 using GreenWave.Domain.Models;
 using GreenWave.Domain.Motion;
 using GreenWave.Domain.Solvers;
@@ -12,15 +11,12 @@ public sealed record MonteCarloStatistics(
     int WithStops, int OverTime, double? StopProbability, double? OverTimeProbability,
     double? MeanStops, double? MeanTime, double? Percentile95);
 
-/// <summary>Проверка фиксированного маршрута при независимом сдвиге фаз, равномерном в [-PhaseShift, PhaseShift].</summary>
+/// <summary>
+/// Проверка фиксированного маршрута при независимом сдвиге фаз, равномерном в [-PhaseShift, PhaseShift].
+/// Обёртка над <see cref="RiskSimulation"/> со сценарием <see cref="UniformShift"/> для веб-экрана Монте-Карло.
+/// </summary>
 public static class MonteCarloSimulation
 {
-    private static GreenWaveProblem NextScenario(GreenWaveProblem problem, Random random, double shift)
-        => problem with { Road = new Road(problem.Road.Segments.Select(s => s.Light is null ? s : s with
-        {
-            Light = s.Light with { Offset = s.Light.Offset + (2 * random.NextDouble() - 1) * shift },
-        }).ToArray()) };
-
     /// <summary>Восстанавливает выбранный прогон из той же последовательности сдвигов, что и статистика.</summary>
     public static MonteCarloExperiment Replay(GreenWaveProblem problem, IReadOnlyList<double> speeds,
         MonteCarloOptions options, int experimentIndex, CancellationToken cancellationToken = default)
@@ -28,17 +24,9 @@ public static class MonteCarloSimulation
         Validate(problem, speeds, options);
         if (experimentIndex < 0 || experimentIndex >= options.Experiments)
             throw new ArgumentException("Номер эксперимента вне диапазона.");
-        var random = new Random(options.Seed);
-        int lights = problem.Road.Segments.Count(s => s.Light is not null);
-        for (int i = 0; i < experimentIndex; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            for (int j = 0; j < lights; j++) random.NextDouble();
-        }
-        var scenario = NextScenario(problem, random, options.PhaseShift);
-        var route = new MotionModel(scenario).DriveRoute(speeds);
-        int shortage = Array.FindIndex(route.Segments, s => s.LengthShortage > 0);
-        return shortage >= 0 ? new(scenario, null, shortage + 1) : new(scenario, route, null);
+        var trip = RiskSimulation.Replay(problem, Plan(problem, speeds), new UniformShift(options.PhaseShift),
+            new RiskOptions(options.Experiments, options.Seed), experimentIndex, cancellationToken: cancellationToken);
+        return new(trip.Actual, trip.Infeasible ? null : trip.Fact, trip.InfeasibleSegment);
     }
 
     private static void Validate(GreenWaveProblem problem, IReadOnlyList<double> speeds, MonteCarloOptions options)
@@ -53,45 +41,30 @@ public static class MonteCarloSimulation
             throw new ArgumentException("Некорректные скорости исходного маршрута.");
     }
 
+    /// <summary>Исходный маршрут как план: проезд заявленного расписания с заданными скоростями.</summary>
+    private static RouteResult Plan(GreenWaveProblem problem, IReadOnlyList<double> speeds)
+        => new MotionModel(problem).DriveRoute(speeds);
+
     public static MonteCarloStatistics Run(GreenWaveProblem problem, IReadOnlyList<double> speeds,
         MonteCarloOptions options, CancellationToken cancellationToken = default, List<MonteCarloSummary>? summaries = null)
     {
         Validate(problem, speeds, options);
+        var trips = RiskSimulation.Run(problem, Plan(problem, speeds), new UniformShift(options.PhaseShift),
+            new RiskOptions(options.Experiments, options.Seed), cancellationToken: cancellationToken);
 
-        var random = new Random(options.Seed);
-        var baseline = new MotionModel(problem).DriveRoute(speeds).Segments.Select(s => s.Stopped).ToArray();
-        var times = new List<double>(options.Experiments);
-        int invalid = 0, withStops = 0, overTime = 0, totalStops = 0;
-        for (int experiment = 0; experiment < options.Experiments; experiment++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Сдвиг фиксируется на весь прогон, исходная задача не изменяется.
-            var scenario = NextScenario(problem, random, options.PhaseShift);
-            var route = new MotionModel(scenario).DriveRoute(speeds);
-            // Как и раньше, поездка считается до первого сегмента с нехваткой длины.
-            int shortage = Array.FindIndex(route.Segments, s => s.LengthShortage > 0);
-            if (shortage >= 0)
-            {
-                summaries?.Add(new(experiment + 1, null, null, false, false, shortage + 1));
-                invalid++;
-                continue;
-            }
-            int stops = route.Stops;
-            bool newStops = route.Segments.Where((s, i) => s.Stopped && !baseline[i]).Any();
-            summaries?.Add(new(experiment + 1, stops, route.Time, newStops, route.Time > problem.Limits.MaxTime, null));
-            times.Add(route.Time);
-            totalStops += stops;
-            if (stops > 0) withStops++;
-            if (route.Time > problem.Limits.MaxTime) overTime++;
-        }
-        times.Sort();
-        int count = times.Count;
-        return new(options.Experiments, options.PhaseShift, options.Seed, count, invalid, withStops, overTime,
+        // Поездки с нехваткой длины в статистику времени и остановок не входят.
+        summaries?.AddRange(trips.Select(t => t.Infeasible
+            ? new MonteCarloSummary(t.Number, null, null, false, false, t.InfeasibleSegment)
+            : new MonteCarloSummary(t.Number, t.Fact.Stops, t.TimeFact, t.NewStop, t.Late, null)));
+        var valid = trips.Where(t => !t.Infeasible).ToArray();
+        var times = valid.Select(t => t.TimeFact).Order().ToArray();
+        int count = valid.Length, withStops = valid.Count(t => t.Fact.Stops > 0), overTime = valid.Count(t => t.Late);
+        return new(options.Experiments, options.PhaseShift, options.Seed, count, trips.Count - count, withStops, overTime,
             count == 0 ? null : (double)withStops / count,
             count == 0 ? null : (double)overTime / count,
-            count == 0 ? null : (double)totalStops / count,
+            count == 0 ? null : (double)valid.Sum(t => t.Fact.Stops) / count,
             count == 0 ? null : times.Average(),
-            count == 0 ? null : times[(int)Math.Ceiling(0.95 * count) - 1]);
+            RiskStatistics.Percentile(times, 0.95));
     }
 }
 
