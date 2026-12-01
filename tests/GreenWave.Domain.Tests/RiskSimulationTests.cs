@@ -209,6 +209,82 @@ public class RiskSimulationTests
     [Fact]
     public void Percentile_EmptyIsNull() => Assert.Null(RiskStatistics.Percentile([], 0.95));
 
+    [Theory]
+    [MemberData(nameof(AllScenarios))]
+    public void InfiniteThreshold_SameAsWithoutMeasure(IThreatScenario scenario)
+    {
+        var problem = Problem81(safetyMargin: 2);
+        var plan = Plan(problem);
+        var without = RiskSimulation.Run(problem, plan, scenario, new(1000));
+        var with = RiskSimulation.Run(problem, plan, scenario, new(1000, CrossCheck: true, CrossCheckThreshold: double.PositiveInfinity));
+
+        Assert.Equal(RiskStatistics.From(without), RiskStatistics.From(with));
+        Assert.All(with, t => Assert.False(t.MeasureTriggered));
+    }
+
+    [Fact]
+    public void Spoofing5s_AlwaysCaught_AtThreshold2()
+    {
+        var problem = Problem81();
+        var plan = Plan(problem)!;
+        var trips = RiskSimulation.Run(problem, plan, new PhaseSpoofing(5, 5), new(1000, CrossCheck: true, CrossCheckThreshold: 2));
+        var statistics = RiskStatistics.From(trips);
+
+        Assert.All(trips, t =>
+        {
+            Assert.True(t.MeasureTriggered);
+            Assert.False(t.Advised);
+            Assert.All(t.Fact.Speeds, v => Assert.Equal(problem.Limits.MaxSpeed, v));
+            Assert.Same(plan, t.Expected); // цена отказа от совета считается от плана
+        });
+        Assert.Equal(1, statistics.MeasureRate);
+        Assert.Equal(0, statistics.AdvisedNewStopRate);
+    }
+
+    [Fact]
+    public void Measure_WithoutPlan_DoesNotTrigger()
+    {
+        var problem = Samples.StopIsBetter(90);
+        var trips = RiskSimulation.Run(problem, null, new StaleData(), new(100, CrossCheck: true));
+
+        Assert.All(trips, t => Assert.False(t.MeasureTriggered));
+        Assert.Equal(1, RiskStatistics.From(trips).NotAdvisedRate);
+    }
+
+    [Fact]
+    public void Measure_ClockNoiseFalseAlarms_MatchNormalTail()
+    {
+        // P(хотя бы один из 4 светофоров |N(0, 1)| > 2) = 1 − 0,9545⁴ ≈ 0,170.
+        var problem = Problem81();
+        var statistics = RiskStatistics.From(RiskSimulation.Run(problem, Plan(problem), new ClockNoise(1),
+            new(10000, CrossCheck: true, CrossCheckThreshold: 2)));
+
+        Assert.InRange(statistics.MeasureRate, 0.155, 0.185);
+    }
+
+    [Theory]
+    [InlineData(10, 10, 0)]
+    [InlineData(10, 12.5, 2.5)]
+    [InlineData(10, 7, 3)]
+    [InlineData(1, 59, 2)]   // через границу цикла
+    [InlineData(59, 1, 2)]
+    [InlineData(10, 70, 0)]  // сдвиг на целый цикл
+    [InlineData(10, 40, 30)] // максимум — половина цикла
+    public void MaxDiscrepancy_IsCircular(double declaredOffset, double actualOffset, double expected)
+    {
+        static GreenWaveProblem WithOffset(double offset) => new(new Road([new Segment(100, new TrafficLight(60, offset, 30)), new Segment(100, null)]),
+            new Vehicle(1500, 1.5, 2.5), new Limits(5, 20, 100), 0, 0);
+
+        Assert.Equal(expected, CrossCheck.MaxDiscrepancy(WithOffset(declaredOffset), WithOffset(actualOffset)), 9);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    public void InvalidThreshold_Rejected(double threshold)
+        => Assert.Throws<ArgumentException>(() => RiskSimulation.Run(Problem81(), null, new StaleData(),
+            new(10, CrossCheck: true, CrossCheckThreshold: threshold)));
+
     [Fact]
     public void Replay_RejectsIndexOutsideRange()
     {

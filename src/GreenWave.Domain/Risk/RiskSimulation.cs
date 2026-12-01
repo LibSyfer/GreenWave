@@ -6,15 +6,18 @@ namespace GreenWave.Domain.Risk;
 
 /// <param name="Trips">Число поездок.</param>
 /// <param name="Seed">Зерно генератора искажений: одно зерно — одинаковые реальные расписания в поездке номер k.</param>
-public sealed record RiskOptions(int Trips = 10000, int Seed = 1);
+/// <param name="CrossCheck">Включена ли мера «сверка двух источников» (<see cref="Risk.CrossCheck"/>).</param>
+/// <param name="CrossCheckThreshold">Порог θ меры, с: при расхождении больше θ хотя бы у одного светофора совет не выдаётся.</param>
+public sealed record RiskOptions(int Trips = 10000, int Seed = 1, bool CrossCheck = false, double CrossCheckThreshold = 2);
 
 /// <summary>Одна поездка Монте-Карло.</summary>
 /// <param name="Number">Номер поездки, с 1.</param>
 /// <param name="Actual">Реальная задача: искажённое расписание, запас δ = 0.</param>
-/// <param name="Advised">Был ли выдан совет (план найден). Без совета едем по базовой стратегии.</param>
-/// <param name="Expected">Ожидаемая поездка: план, а без совета — базовая стратегия по заявленному расписанию (δ = 0).</param>
+/// <param name="Advised">Был ли выдан совет: план найден и мера не сработала. Без совета едем по базовой стратегии.</param>
+/// <param name="MeasureTriggered">Сработала мера: план был, но сверка нашла расхождение больше порога.</param>
+/// <param name="Expected">Ожидаемая поездка: план, а если плана нет — базовая стратегия по заявленному расписанию (δ = 0).</param>
 /// <param name="Fact">Фактическая поездка по реальному расписанию.</param>
-public sealed record RiskTrip(int Number, GreenWaveProblem Actual, bool Advised, RouteResult Expected, RouteResult Fact)
+public sealed record RiskTrip(int Number, GreenWaveProblem Actual, bool Advised, bool MeasureTriggered, RouteResult Expected, RouteResult Fact)
 {
     /// <summary>В реальной поездке не хватило длины на разгон/торможение — такие поездки учитываются отдельно.</summary>
     public bool Infeasible => Fact.LengthShortage > 0;
@@ -55,7 +58,7 @@ public static class RiskSimulation
         for (int k = 0; k < trips.Length; k++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            trips[k] = Trip(k + 1, declared, plan, expected, scenario.Distort(declared, random), execution ?? FollowPlan.Instance);
+            trips[k] = Trip(k + 1, declared, plan, expected, scenario.Distort(declared, random), options, execution ?? FollowPlan.Instance);
         }
         return trips;
     }
@@ -73,15 +76,18 @@ public static class RiskSimulation
             cancellationToken.ThrowIfCancellationRequested();
             scenario.Distort(declared, random); // только продвигаем генератор
         }
-        return Trip(index + 1, declared, plan, Expected(declared, plan), scenario.Distort(declared, random), execution ?? FollowPlan.Instance);
+        return Trip(index + 1, declared, plan, Expected(declared, plan), scenario.Distort(declared, random), options, execution ?? FollowPlan.Instance);
     }
 
     private static RiskTrip Trip(int number, GreenWaveProblem declared, RouteResult? plan, RouteResult expected,
-        GreenWaveProblem distorted, IExecutionStrategy execution)
+        GreenWaveProblem distorted, RiskOptions options, IExecutionStrategy execution)
     {
         var actual = distorted with { SafetyMargin = 0 };
-        var fact = plan is null ? Baseline(actual) : execution.Execute(declared, actual, plan);
-        return new(number, actual, plan is not null, expected, fact);
+        bool triggered = plan is not null && options.CrossCheck
+            && CrossCheck.MaxDiscrepancy(declared, actual) > options.CrossCheckThreshold;
+        bool advised = plan is not null && !triggered;
+        var fact = advised ? execution.Execute(declared, actual, plan!) : Baseline(actual);
+        return new(number, actual, advised, triggered, expected, fact);
     }
 
     private static RouteResult Expected(GreenWaveProblem declared, RouteResult? plan)
@@ -92,6 +98,8 @@ public static class RiskSimulation
         declared.Validate();
         if (options.Trips < 1)
             throw new ArgumentException("Число поездок должно быть не меньше 1.");
+        if (double.IsNaN(options.CrossCheckThreshold) || options.CrossCheckThreshold < 0)
+            throw new ArgumentException("Порог сверки должен быть неотрицательным.");
         if (plan is not null && plan.Segments.Length != declared.Road.Segments.Length)
             throw new ArgumentException("Число участков плана не совпадает с задачей.");
     }
